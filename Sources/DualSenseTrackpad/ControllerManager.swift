@@ -31,6 +31,7 @@ public final class ControllerManager: ObservableObject {
 
     private var attached: AttachedPad?
     private var touchFilter = DualSenseTouchFilter()
+    private let reportModeEnabler = HIDReportModeEnabler()
     private var connectObserver: NSObjectProtocol?
     private var disconnectObserver: NSObjectProtocol?
 
@@ -39,6 +40,9 @@ public final class ControllerManager: ObservableObject {
     public func start() {
         // Essential for a menu bar app so DualSense events still arrive while other apps are focused.
         GCController.shouldMonitorBackgroundEvents = true
+
+        // Over Bluetooth the controller can stay in a basic mode that sends no touchpad data.
+        reportModeEnabler.start()
 
         connectObserver = NotificationCenter.default.addObserver(
             forName: .GCControllerDidConnect,
@@ -79,6 +83,7 @@ public final class ControllerManager: ObservableObject {
             NotificationCenter.default.removeObserver(disconnectObserver)
             self.disconnectObserver = nil
         }
+        reportModeEnabler.stop()
         detachCurrent()
     }
 

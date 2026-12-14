@@ -36,6 +36,7 @@ targets.append(
             .linkedFramework("ApplicationServices"),
             .linkedFramework("CoreGraphics"),
             .linkedFramework("GameController"),
+            .linkedFramework("IOKit"),
             .linkedFramework("SwiftUI"),
         ]
     )

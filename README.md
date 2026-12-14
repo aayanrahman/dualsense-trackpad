@@ -25,10 +25,16 @@ Most gamepad-to-mouse tools feel like an analog stick pretending to be a mouse. 
 ## Install
 
 1. Download **`DualSenseTrackpad-<version>.zip`** (universal Apple Silicon + Intel) from [**Releases**](https://github.com/aayanrahman/dualsense-trackpad/releases/latest).
+   - Not **Source code (zip)**: that one has no app inside, only the Swift sources.
 2. Unzip the archive and move **`DualSenseTrackpad.app`** into `/Applications`.
 3. **First launch** *(required because builds are ad-hoc signed and not notarized yet)*:
-   - **Right-click** `DualSenseTrackpad.app` in `/Applications` and choose **Open**, then click **Open**.
-   - If macOS still blocks the launch, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**. Apple explains this step in [Open a Mac app from an unknown developer](https://support.apple.com/en-ca/102482).
+   - Double-click `DualSenseTrackpad.app`. macOS says it can't verify the app; click **Done**.
+   - Open **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway** next to DualSenseTrackpad. Confirm with your password. Apple explains this in [Open a Mac app from an unknown developer](https://support.apple.com/en-ca/102482).
+   - On macOS 15 and later, right-click → **Open** no longer skips this check, so use **Open Anyway**.
+   - Prefer Terminal? This clears the download flag so the app opens normally:
+     ```bash
+     xattr -dr com.apple.quarantine /Applications/DualSenseTrackpad.app
+     ```
 4. Grant **Accessibility** permission when prompted (or enable **DualSenseTrackpad** in **System Settings → Privacy & Security → Accessibility**).
 5. Connect your **PS5 DualSense** via **USB-C** or **Bluetooth** *(DualShock 4 touchpads also work via Apple's `GameController` framework)*.
 
@@ -95,11 +101,12 @@ Click the menu bar icon and open **Settings** to customize:
 ## Troubleshooting
 
 - **No cursor movement or clicks**: Re-grant Accessibility permission in **System Settings → Privacy & Security → Accessibility** (toggle DualSenseTrackpad off and back on, or remove it with `−` and re-add `/Applications/DualSenseTrackpad.app`).
+- **Buttons work but the cursor never moves (Bluetooth)**: Over Bluetooth the controller can stay in a basic mode that sends no touchpad data. Since v0.1.1 the app switches it into full mode each time it connects; update to the latest release. On v0.1.0, connecting over USB-C works around it.
 - **System gestures beep instead of switching Spaces / App Exposé**: Verify that macOS shortcuts are enabled in **System Settings → Keyboard → Keyboard Shortcuts → Mission Control** (`Mission Control`, `Application windows`, `Move left a space`, `Move right a space`).
-- **Live diagnostics**: Stream controller, gesture, and action logs in Terminal or Console.app:
+- **Live diagnostics**: Stream controller, gesture, and action logs in Terminal or Console.app. Use the full `/usr/bin/log` path, because zsh (the default macOS shell) has its own `log` builtin that rejects these arguments:
 
 ```bash
-log stream --predicate 'subsystem == "com.aayanrahman.DualSenseTrackpad"' --level info
+/usr/bin/log stream --predicate 'subsystem == "com.aayanrahman.DualSenseTrackpad"' --level info
 ```
 
 ---

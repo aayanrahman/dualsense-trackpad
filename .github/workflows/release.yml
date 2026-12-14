@@ -124,7 +124,22 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
+          # The body is shown above the auto-generated notes.
+          body: |
+            ## Install
+
+            1. Download **`DualSenseTrackpad-${{ steps.meta.outputs.version }}.zip`** below (universal: Apple Silicon + Intel). Not *Source code*, which has no app inside.
+            2. Unzip it and move **DualSenseTrackpad.app** to **Applications**.
+            3. Double-click it. If macOS says it can't verify the app, click **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway**. (On macOS 15+, right-click → Open no longer works for this.)
+               Or in Terminal: `xattr -dr com.apple.quarantine /Applications/DualSenseTrackpad.app`
+            4. Allow **Accessibility** when asked, then connect your DualSense over Bluetooth or USB-C.
+
+            Updating? Replace the old app, then toggle **DualSenseTrackpad** off and on in **System Settings → Privacy & Security → Accessibility**.
+
           generate_release_notes: true
+          # Tags with a suffix (v0.1.1-rc.1) publish as pre-releases for download testing,
+          # so they never replace the Latest release that the README links to.
+          prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
           files: |
             dist/DualSenseTrackpad-${{ steps.meta.outputs.version }}.zip
             dist/DualSenseTrackpad-${{ steps.meta.outputs.version }}.zip.sha256
