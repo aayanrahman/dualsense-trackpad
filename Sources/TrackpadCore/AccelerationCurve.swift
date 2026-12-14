@@ -53,6 +53,22 @@ public struct AccelerationCurve: Sendable, Equatable {
         return max(0.25, scaled)
     }
 
+    /// Computes nonlinear velocity-based scroll acceleration gain for a physical finger speed (mm/s).
+    /// Direction-independent so scrolling up and down feel identical while compensating for the
+    /// compact 52x23mm DualSense touchpad height.
+    public func scrollGain(forSpeedMMPerSec speed: Double) -> Double {
+        let safeSpeed = max(0.0, speed)
+        let low = 0.85 + 0.15 * (1.0 - exp(-safeSpeed / 12.0))
+        let high: Double
+        if safeSpeed > 18.0 {
+            let excess = (safeSpeed - 18.0) / 48.0
+            high = 4.2 * (1.0 - exp(-pow(excess, 1.25)))
+        } else {
+            high = 0.0
+        }
+        return low + high
+    }
+
     /// Converts a normalized pad delta and sample interval `dt` (seconds) into screen-point displacement.
     public func cursorDelta(
         normalizedDelta: Vector2D,

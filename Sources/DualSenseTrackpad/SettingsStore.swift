@@ -1,6 +1,7 @@
 #if os(macOS)
 import Combine
 import Foundation
+import os
 import TrackpadCore
 
 /// Persists `TrackpadSettings` to `UserDefaults` and publishes live updates for SwiftUI.
@@ -27,6 +28,13 @@ public final class SettingsStore: ObservableObject {
            let decoded = try? JSONDecoder().decode(TrackpadSettings.self, from: data)
         {
             self.settings = decoded
+            // Persist migrated schema (e.g. v1 -> v2 default backend change) immediately so it sticks.
+            if let reencoded = try? JSONEncoder().encode(decoded), reencoded != data {
+                defaults.set(reencoded, forKey: Self.storageKey)
+                AppLog.backend.info(
+                    "Migrated saved settings to schema v\(decoded.settingsSchemaVersion, privacy: .public); gestureBackend=\(decoded.gestureBackend.rawValue, privacy: .public)"
+                )
+            }
         } else {
             self.settings = .default
         }
