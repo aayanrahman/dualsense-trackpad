@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Release macOS Universal App
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Extract release version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Run TrackpadCore tests
+        shell: bash
+        run: swift test
+
+      - name: Build universal .app bundle
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: ./scripts/bundle-app.sh --universal --version "$VERSION" --no-sign
+
+      - name: Sign and optionally notarize .app bundle
+        shell: bash
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="dist/DualSenseTrackpad.app"
+
+          if [[ -n "${MACOS_CERT_P12:-}" && -n "${MACOS_CERT_PASSWORD:-}" ]]; then
+            echo "Developer ID certificate detected; signing with hardened runtime..."
+            KEYCHAIN_PATH="$RUNNER_TEMP/release-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -base64 24)"
+            CERT_PATH="$RUNNER_TEMP/dev-id-cert.p12"
+            NOTARIZE_ZIP="$RUNNER_TEMP/notarize.zip"
+
+            cleanup() {
+              security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+              rm -f "$CERT_PATH" "$NOTARIZE_ZIP"
+            }
+            trap cleanup EXIT
+
+            printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$CERT_PATH"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" \
+              -P "$MACOS_CERT_PASSWORD" \
+              -A -t cert -f pkcs12 \
+              -k "$KEYCHAIN_PATH"
+            security set-key-partition-list \
+              -S apple-tool:,apple: \
+              -k "$KEYCHAIN_PASS" \
+              "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+            SIGN_IDENTITY="$(
+              security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+                | awk -F'"' '/Developer ID Application:/ { print $2; exit }'
+            )"
+            if [[ -z "$SIGN_IDENTITY" ]]; then
+              echo "error: no 'Developer ID Application' identity found in MACOS_CERT_P12" >&2
+              exit 1
+            fi
+
+            codesign --force --deep --options runtime --timestamp \
+              --keychain "$KEYCHAIN_PATH" \
+              --sign "$SIGN_IDENTITY" \
+              "$APP_BUNDLE"
+            codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+            if [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
+              echo "Apple notarization credentials detected; submitting to notarytool..."
+              ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARIZE_ZIP"
+              xcrun notarytool submit "$NOTARIZE_ZIP" \
+                --apple-id "$APPLE_ID" \
+                --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_PASSWORD" \
+                --wait
+              xcrun stapler staple "$APP_BUNDLE"
+              xcrun stapler validate "$APP_BUNDLE"
+            else
+              echo "Notarization secrets not configured; skipping notarization and stapling."
+            fi
+          else
+            echo "Developer ID secrets not configured; ad-hoc signing app bundle."
+            codesign --force --deep --sign - "$APP_BUNDLE"
+            codesign --verify --deep --strict "$APP_BUNDLE"
+          fi
+
+      - name: Archive release zip and SHA-256 checksum
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          ZIP_NAME="DualSenseTrackpad-${VERSION}.zip"
+          ditto -c -k --keepParent "dist/DualSenseTrackpad.app" "dist/${ZIP_NAME}"
+          (cd dist && shasum -a 256 "${ZIP_NAME}" > "${ZIP_NAME}.sha256")
+          cat "dist/${ZIP_NAME}.sha256"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          generate_release_notes: true
+          files: |
+            dist/DualSenseTrackpad-${{ steps.meta.outputs.version }}.zip
+            dist/DualSenseTrackpad-${{ steps.meta.outputs.version }}.zip.sha256

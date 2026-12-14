@@ -25,6 +25,20 @@ Zero third-party dependencies. Zero telemetry or network access. No kernel exten
 
 ---
 
+## Install
+
+1. Download the latest `DualSenseTrackpad-<version>.zip` (universal Apple Silicon + Intel) from [**Releases**](https://github.com/aayanrahman/dualsense-trackpad/releases).
+   - *(Optional)* Verify the checksum with `shasum -a 256 -c DualSenseTrackpad-<version>.zip.sha256`.
+2. Unzip the archive and move **`DualSenseTrackpad.app`** into `/Applications`.
+3. **First launch** (required because builds are currently ad-hoc signed and not yet notarized by Apple):
+   - **Right-click** (or Control-click) `DualSenseTrackpad.app` in `/Applications` and choose **Open**, then click **Open** in the dialog.
+   - On macOS Sequoia / Tahoe+ if macOS blocks the launch, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to `DualSenseTrackpad`.
+4. Grant **Accessibility** permission when prompted (or open **System Settings → Privacy & Security → Accessibility** and enable **DualSenseTrackpad**). The menu bar icon activates immediately once granted.
+
+> **Updating to a new release:** Because ad-hoc signed builds receive a new code signature on each release, macOS TCC will not carry over Accessibility permission automatically. After replacing `DualSenseTrackpad.app` with a newer build, open **System Settings → Privacy & Security → Accessibility**, toggle **DualSenseTrackpad** off and back on (or remove it with `−` and re-add `/Applications/DualSenseTrackpad.app`).
+
+---
+
 ## Build & Run
 
 ### Option 1: Build a `.app` bundle (Recommended)
@@ -35,6 +49,14 @@ Building an ad-hoc signed `.app` bundle lets macOS Accessibility permissions per
 ./scripts/bundle-app.sh
 open dist/DualSenseTrackpad.app
 ```
+
+To build a universal (`arm64` + `x86_64`) bundle with an explicit version:
+
+```bash
+./scripts/bundle-app.sh --universal --version 0.2.0
+```
+
+> **Cutting a GitHub Release:** Pushing a version tag matching `v*` (e.g., `git tag v0.2.0 && git push origin v0.2.0`) runs `.github/workflows/release.yml` on `macos-latest` to test, build a universal `.app`, sign it (Developer ID + hardened runtime + notarization/stapling automatically when `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` repository secrets are configured; ad-hoc signed otherwise), zip it with `ditto`, generate a `.sha256` file, and publish both to a GitHub Release.
 
 ### Option 2: Run directly with Swift Package Manager
 
@@ -179,7 +201,7 @@ Sources/
         ├── MenuBarContentView.swift
         └── SettingsView.swift
 Tests/
-└── TrackpadCoreTests/             # 36 XCTest unit tests covering all gestures, physics, and edge cases
+└── TrackpadCoreTests/             # 51 XCTest unit tests covering all gestures, physics, and edge cases
 ```
 
 ---
