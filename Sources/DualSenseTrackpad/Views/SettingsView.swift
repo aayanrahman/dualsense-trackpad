@@ -151,7 +151,7 @@ public struct SettingsView: View {
                     }
                 }
 
-                Text("Hold the 3-finger or 4-finger modifier + 2 fingers: swipe up for Mission Control, down for App Expose, left/right for Spaces, spread for Show Desktop, pinch in for Apps/Launchpad, or tap for Look Up. Automatically falls back to keyboard shortcuts if fluid gesture injection is unavailable.")
+                Text("Hold the 3-finger or 4-finger modifier + 2 fingers: swipe up for Mission Control, down for App Expose, left/right for Spaces, spread for Show Desktop, pinch in for Apps/Launchpad, or tap for Look Up. Standard macOS Actions is recommended on macOS 27+; Experimental Fluid still fires the deterministic action on commit when unverified.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

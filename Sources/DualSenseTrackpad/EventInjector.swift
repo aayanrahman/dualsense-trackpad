@@ -2,6 +2,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 import os
 import TrackpadCore
@@ -40,7 +41,9 @@ public final class EventInjector {
 
     private var isLeftButtonDown: Bool = false
     private var isCommandHeldForSwitcher: Bool = false
-    private var didLogAutoFallback: Bool = false
+    private var didLogExperimentalCommitFallback: Bool = false
+    private var nextMouseEventNumber: Int64 = 1
+    private var activeLeftEventNumber: Int64 = 0
 
     private var cursorFracX: Double = 0
     private var cursorFracY: Double = 0
@@ -75,19 +78,28 @@ public final class EventInjector {
 
         case let .leftMouseDown(clickCount):
             isLeftButtonDown = true
-            postMouseButton(type: .leftMouseDown, button: .left, clickCount: clickCount)
+            let eventNum = allocateMouseEventNumber()
+            activeLeftEventNumber = eventNum
+            postMouseButton(type: .leftMouseDown, button: .left, clickCount: clickCount, eventNumber: eventNum)
 
         case let .leftMouseUp(clickCount):
             isLeftButtonDown = false
-            postMouseButton(type: .leftMouseUp, button: .left, clickCount: clickCount)
+            let eventNum = activeLeftEventNumber != 0 ? activeLeftEventNumber : allocateMouseEventNumber()
+            activeLeftEventNumber = 0
+            postMouseButton(type: .leftMouseUp, button: .left, clickCount: clickCount, eventNumber: eventNum)
 
         case let .leftClick(clickCount):
-            postMouseButton(type: .leftMouseDown, button: .left, clickCount: clickCount)
-            postMouseButton(type: .leftMouseUp, button: .left, clickCount: clickCount)
+            let eventNum = allocateMouseEventNumber()
+            postMouseButton(type: .leftMouseDown, button: .left, clickCount: clickCount, eventNumber: eventNum)
+            // Brief press duration ensures Dock/Mission Control window picking registers synthetic clicks.
+            usleep(12_000)
+            postMouseButton(type: .leftMouseUp, button: .left, clickCount: clickCount, eventNumber: eventNum)
 
         case .rightClick:
-            postMouseButton(type: .rightMouseDown, button: .right, clickCount: 1)
-            postMouseButton(type: .rightMouseUp, button: .right, clickCount: 1)
+            let eventNum = allocateMouseEventNumber()
+            postMouseButton(type: .rightMouseDown, button: .right, clickCount: 1, eventNumber: eventNum)
+            usleep(12_000)
+            postMouseButton(type: .rightMouseUp, button: .right, clickCount: 1, eventNumber: eventNum)
 
         case .lookUp:
             AppLog.gesture.info("Gesture recognized: lookUp -> Control+Command+D")
@@ -168,7 +180,9 @@ public final class EventInjector {
         fluid.closeRotateIfNeeded()
         if isLeftButtonDown {
             isLeftButtonDown = false
-            postMouseButton(type: .leftMouseUp, button: .left, clickCount: 1)
+            let eventNum = activeLeftEventNumber != 0 ? activeLeftEventNumber : allocateMouseEventNumber()
+            activeLeftEventNumber = 0
+            postMouseButton(type: .leftMouseUp, button: .left, clickCount: 1, eventNumber: eventNum)
         }
         if isCommandHeldForSwitcher {
             cancelAppSwitcher()
@@ -224,7 +238,19 @@ public final class EventInjector {
         event.post(tap: .cghidEventTap)
     }
 
-    private func postMouseButton(type: CGEventType, button: CGMouseButton, clickCount: Int) {
+    private func allocateMouseEventNumber() -> Int64 {
+        let current = nextMouseEventNumber
+        nextMouseEventNumber &+= 1
+        if nextMouseEventNumber <= 0 { nextMouseEventNumber = 1 }
+        return current
+    }
+
+    private func postMouseButton(
+        type: CGEventType,
+        button: CGMouseButton,
+        clickCount: Int,
+        eventNumber: Int64
+    ) {
         let location = currentCursorLocation()
         guard let event = CGEvent(
             mouseEventSource: source,
@@ -232,7 +258,10 @@ public final class EventInjector {
             mouseCursorPosition: location,
             mouseButton: button
         ) else { return }
+        let isDown = (type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown)
+        event.setIntegerValueField(.mouseEventNumber, value: eventNumber)
         event.setIntegerValueField(.mouseEventClickState, value: Int64(max(clickCount, 1)))
+        event.setDoubleValueField(.mouseEventPressure, value: isDown ? 1.0 : 0.0)
         event.post(tap: .cghidEventTap)
     }
 
@@ -342,6 +371,9 @@ public final class EventInjector {
         switch backend {
         case .fluidPrivateEvents:
             fluid.postPinch(magnificationDelta: magnificationDelta, phase: phase)
+            if phase == .began {
+                AppLog.backend.info("Action fired: pinchZoom via fluid kIOHIDEventTypeZoom")
+            }
 
         case .keyboardShortcuts:
             if phase == .began || phase == .ended || phase == .cancelled {
@@ -351,10 +383,12 @@ public final class EventInjector {
             shortcutPinchAccum += magnificationDelta
             let stepThreshold = 0.18
             while shortcutPinchAccum >= stepThreshold {
+                AppLog.backend.info("Action fired: Zoom In via Cmd+=")
                 postKeyStroke(keyCode: KeyCode.equal, flags: .maskCommand)
                 shortcutPinchAccum -= stepThreshold
             }
             while shortcutPinchAccum <= -stepThreshold {
+                AppLog.backend.info("Action fired: Zoom Out via Cmd+-")
                 postKeyStroke(keyCode: KeyCode.minus, flags: .maskCommand)
                 shortcutPinchAccum += stepThreshold
             }
@@ -374,6 +408,9 @@ public final class EventInjector {
         switch backend {
         case .fluidPrivateEvents:
             fluid.postRotation(degrees: rotationDegrees, phase: phase)
+            if phase == .began {
+                AppLog.backend.info("Action fired: rotate via fluid kIOHIDEventTypeRotation")
+            }
 
         case .keyboardShortcuts:
             if phase == .began || phase == .ended || phase == .cancelled {
@@ -384,10 +421,12 @@ public final class EventInjector {
             let stepDegrees = 45.0
             // Positive = CCW (Cmd+L in Preview/Photos), Negative = CW (Cmd+R).
             while shortcutRotateAccum >= stepDegrees {
+                AppLog.backend.info("Action fired: Rotate CCW via Cmd+L")
                 postKeyStroke(keyCode: KeyCode.l, flags: .maskCommand)
                 shortcutRotateAccum -= stepDegrees
             }
             while shortcutRotateAccum <= -stepDegrees {
+                AppLog.backend.info("Action fired: Rotate CW via Cmd+R")
                 postKeyStroke(keyCode: KeyCode.r, flags: .maskCommand)
                 shortcutRotateAccum += stepDegrees
             }
@@ -398,8 +437,10 @@ public final class EventInjector {
         AppLog.gesture.info("Gesture smartZoom backend=\(backend.rawValue, privacy: .public)")
         switch backend {
         case .fluidPrivateEvents:
+            AppLog.backend.info("Action fired: Smart Zoom via fluid kIOHIDEventTypeZoomToggle")
             fluid.postSmartZoom()
         case .keyboardShortcuts:
+            AppLog.backend.info("Action fired: Smart Zoom / Reset Zoom via Cmd+0")
             postKeyStroke(keyCode: KeyCode.zero, flags: .maskCommand)
         }
     }
@@ -410,9 +451,14 @@ public final class EventInjector {
         )
         switch backend {
         case .fluidPrivateEvents:
+            AppLog.backend.info(
+                "Action fired: Navigation Swipe via fluid kIOHIDEventTypeNavigationSwipe dir=\(String(describing: direction), privacy: .public)"
+            )
             fluid.postNavigationSwipe(direction: direction)
         case .keyboardShortcuts:
             let key = (direction == .back) ? KeyCode.leftBracket : KeyCode.rightBracket
+            let label = (direction == .back) ? "Cmd+[" : "Cmd+]"
+            AppLog.backend.info("Action fired: Navigation Swipe via \(label, privacy: .public)")
             postKeyStroke(keyCode: key, flags: .maskCommand)
         }
     }
@@ -428,9 +474,14 @@ public final class EventInjector {
         systemNaturalScrolling: Bool
     ) {
         if phase == .began {
-            let effectiveBackend = (backend == .fluidPrivateEvents && fluid.isDockSwipeFluidAvailable)
-                ? fluid.dockSwipePath.rawValue
-                : "keyboard-shortcuts"
+            let effectiveBackend: String
+            if backend == .fluidPrivateEvents {
+                effectiveBackend = fluid.isDockSwipeFluidVerified
+                    ? fluid.dockSwipePath.rawValue
+                    : "\(fluid.dockSwipePath.rawValue)+deterministic-commit"
+            } else {
+                effectiveBackend = "deterministic-actions"
+            }
             AppLog.gesture.info(
                 "Gesture dockSwipe began axis=\(axis.rawValue, privacy: .public) backend=\(effectiveBackend, privacy: .public)"
             )
@@ -450,39 +501,79 @@ public final class EventInjector {
                 naturalScrolling: naturalScrolling,
                 systemNaturalScrolling: systemNaturalScrolling
             )
-            if posted {
+            // Only skip the deterministic commit action when the fluid path is verified (legacy macOS 14-26).
+            // On macOS 27+ (iohid-skylight) or unavailable, always fire the deterministic action on commit
+            // so Mission Control / App Expose / Spaces / Show Desktop / Launchpad never silently no-op.
+            if posted && fluid.isDockSwipeFluidVerified {
+                if phase == .ended, let direction = committedDirection {
+                    AppLog.backend.info(
+                        "Action fired: DockSwipe committed via verified fluid \(self.fluid.dockSwipePath.rawValue, privacy: .public) direction=\(String(describing: direction), privacy: .public)"
+                    )
+                }
                 return
             }
-            if !didLogAutoFallback {
-                didLogAutoFallback = true
-                AppLog.backend.warning(
-                    "Fluid DockSwipe unavailable; auto-falling back to keyboard shortcuts for Mission Control / App Expose / Spaces / Show Desktop / Launchpad"
+            if !didLogExperimentalCommitFallback {
+                didLogExperimentalCommitFallback = true
+                AppLog.backend.info(
+                    "Fluid DockSwipe path \(self.fluid.dockSwipePath.rawValue, privacy: .public) is unverified on this macOS; firing deterministic macOS action on commit"
                 )
             }
         }
 
-        // Keyboard shortcut / public-API fallback.
         guard phase == .ended, let direction = committedDirection else { return }
-        postDockSwipeShortcut(direction: direction, naturalScrolling: naturalScrolling)
+        postDockSwipeDeterministic(direction: direction, naturalScrolling: naturalScrolling)
     }
 
-    private func postDockSwipeShortcut(direction: SwipeDirection, naturalScrolling: Bool) {
-        AppLog.backend.info(
-            "Executing DockSwipe fallback shortcut direction=\(String(describing: direction), privacy: .public)"
-        )
+    private func postDockSwipeDeterministic(direction: SwipeDirection, naturalScrolling: Bool) {
+        // Real macOS arrow keys set secondaryFn + numericPad alongside Control; SymbolicHotKeys
+        // for Mission Control / App Expose / Spaces require these flags to match reliably.
+        let controlArrowFlags: CGEventFlags = [.maskControl, .maskSecondaryFn, .maskNumericPad]
+
         switch direction {
         case .up:
-            postKeyStroke(keyCode: KeyCode.upArrow, flags: .maskControl)
+            let missionControlURL = URL(fileURLWithPath: "/System/Applications/Mission Control.app")
+            if FileManager.default.fileExists(atPath: missionControlURL.path) {
+                AppLog.backend.info(
+                    "Action fired: Mission Control via openApplication(\(missionControlURL.path, privacy: .public))"
+                )
+                NSWorkspace.shared.openApplication(
+                    at: missionControlURL,
+                    configuration: NSWorkspace.OpenConfiguration(),
+                    completionHandler: nil
+                )
+            } else {
+                AppLog.backend.info(
+                    "Action fired: Mission Control via Ctrl+Up (flags=ctrl+fn+numpad)"
+                )
+                postKeyStroke(keyCode: KeyCode.upArrow, flags: controlArrowFlags)
+            }
+
         case .down:
-            postKeyStroke(keyCode: KeyCode.downArrow, flags: .maskControl)
+            AppLog.backend.info(
+                "Action fired: App Expose via Ctrl+Down (flags=ctrl+fn+numpad)"
+            )
+            postKeyStroke(keyCode: KeyCode.downArrow, flags: controlArrowFlags)
+
         case .left:
             let key = naturalScrolling ? KeyCode.rightArrow : KeyCode.leftArrow
-            postKeyStroke(keyCode: key, flags: .maskControl)
+            let arrowName = naturalScrolling ? "Right" : "Left"
+            AppLog.backend.info(
+                "Action fired: Switch Space via Ctrl+\(arrowName, privacy: .public) (swipe=left, natural=\(naturalScrolling, privacy: .public), flags=ctrl+fn+numpad)"
+            )
+            postKeyStroke(keyCode: key, flags: controlArrowFlags)
+
         case .right:
             let key = naturalScrolling ? KeyCode.leftArrow : KeyCode.rightArrow
-            postKeyStroke(keyCode: key, flags: .maskControl)
+            let arrowName = naturalScrolling ? "Left" : "Right"
+            AppLog.backend.info(
+                "Action fired: Switch Space via Ctrl+\(arrowName, privacy: .public) (swipe=right, natural=\(naturalScrolling, privacy: .public), flags=ctrl+fn+numpad)"
+            )
+            postKeyStroke(keyCode: key, flags: controlArrowFlags)
+
         case .spread:
-            postKeyStroke(keyCode: KeyCode.f11, flags: [])
+            AppLog.backend.info("Action fired: Show Desktop via F11 (flags=fn)")
+            postKeyStroke(keyCode: KeyCode.f11, flags: .maskSecondaryFn)
+
         case .pinchIn:
             openAppsOrLaunchpad()
         }
@@ -494,6 +585,9 @@ public final class EventInjector {
             URL(fileURLWithPath: "/System/Applications/Launchpad.app"),
         ]
         for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+            AppLog.backend.info(
+                "Action fired: Apps/Launchpad via openApplication(\(url.path, privacy: .public))"
+            )
             NSWorkspace.shared.openApplication(
                 at: url,
                 configuration: NSWorkspace.OpenConfiguration(),
@@ -501,7 +595,8 @@ public final class EventInjector {
             )
             return
         }
-        postKeyStroke(keyCode: KeyCode.f4, flags: [])
+        AppLog.backend.info("Action fired: Apps/Launchpad via F4 (flags=fn)")
+        postKeyStroke(keyCode: KeyCode.f4, flags: .maskSecondaryFn)
     }
 
     private func toggleNotificationCenter() {

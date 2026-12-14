@@ -133,12 +133,34 @@ final class SettingsAndEdgeCasesTests: XCTestCase {
         original.appSwitcherModifier = .r2
         original.threeFingerHorizontalMode = .appSwitcher
         original.twoFingerSwipeMode = .navigationSwipeEvent
-        original.gestureBackend = .keyboardShortcuts
+        original.gestureBackend = .fluidPrivateEvents
         original.naturalScrollingMode = .alwaysOff
 
         let data = try JSONEncoder().encode(original)
         let decoded = try JSONDecoder().decode(TrackpadSettings.self, from: data)
         XCTAssertEqual(decoded, original)
+        XCTAssertEqual(decoded.gestureBackend, .fluidPrivateEvents,
+                       "Explicit schema v2 opt-in to experimental fluid backend must be preserved")
+    }
+
+    func testDefaultBackendIsDeterministicAndMigratesLegacyV1Settings() throws {
+        // Fresh installs default to the deterministic public-API backend.
+        XCTAssertEqual(TrackpadSettings.default.gestureBackend, .keyboardShortcuts)
+        XCTAssertEqual(TrackpadSettings.default.settingsSchemaVersion, TrackpadSettings.currentSchemaVersion)
+
+        // Legacy v1 JSON saved before schema versioning had gestureBackend = fluidPrivateEvents.
+        let legacyV1JSON = """
+        {
+            "sensitivity": 1.25,
+            "gestureBackend": "fluidPrivateEvents"
+        }
+        """.data(using: .utf8)!
+
+        let migrated = try JSONDecoder().decode(TrackpadSettings.self, from: legacyV1JSON)
+        XCTAssertEqual(migrated.sensitivity, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(migrated.gestureBackend, .keyboardShortcuts,
+                       "Existing v1 installs must migrate off the unverified fluid default")
+        XCTAssertEqual(migrated.settingsSchemaVersion, 2)
     }
 
     func testSettlingAfterMultiTouchPreventsSpuriousCursorDriftAndTap() {

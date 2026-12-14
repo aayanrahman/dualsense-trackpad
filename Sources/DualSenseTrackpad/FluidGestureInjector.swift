@@ -92,7 +92,7 @@ public final class FluidGestureInjector {
         let setIOHIDEvent: SetIOHIDEventFn
         let copyIOHIDEvent: CopyIOHIDEventFn?
 
-        static func loadAndVerify() -> DockSwipeHIDBridge? {
+        static func load() -> DockSwipeHIDBridge? {
             func loadSymbol<T>(_ handle: UnsafeMutableRawPointer, _ name: String, as type: T.Type) -> T? {
                 guard let ptr = dlsym(handle, name) else { return nil }
                 return unsafeBitCast(ptr, to: T.self)
@@ -117,7 +117,7 @@ public final class FluidGestureInjector {
             }
 
             let copyIOHIDEvent = loadSymbol(skyLight, "SLEventCopyIOHIDEvent", as: CopyIOHIDEventFn.self)
-            let bridge = DockSwipeHIDBridge(
+            return DockSwipeHIDBridge(
                 create: create,
                 setInt: setInt,
                 setDouble: setDouble,
@@ -125,30 +125,6 @@ public final class FluidGestureInjector {
                 setIOHIDEvent: setIOHIDEvent,
                 copyIOHIDEvent: copyIOHIDEvent
             )
-
-            // Lightweight round-trip self-test so we fail closed to shortcuts if the ABI ever shifts.
-            guard bridge.selfTest() else { return nil }
-            return bridge
-        }
-
-        private func selfTest() -> Bool {
-            guard let cgEvent = CGEvent(source: nil),
-                  let hidEvent = create(nil, UInt32(HIDGestureType.dockSwipe), 0, UInt32(GesturePhase.began.rawValue) << HIDEventField.phaseShift)?.takeRetainedValue()
-            else {
-                return false
-            }
-            cgEvent.type = unsafeBitCast(PrivateEventType.dockControl, to: CGEventType.self)
-            setInt(hidEvent, HIDEventField.dockSwipeMotion, CFIndex(DockSwipeAxis.vertical.rawValue))
-            setInt(hidEvent, HIDEventField.dockSwipeFlavor, HIDEventField.dockPrimaryFlavor)
-            setDouble(hidEvent, HIDEventField.dockSwipeProgress, 0.25)
-            setIOHIDEvent(cgEvent, hidEvent)
-
-            if let copyIOHIDEvent {
-                guard copyIOHIDEvent(cgEvent)?.takeRetainedValue() != nil else {
-                    return false
-                }
-            }
-            return true
         }
     }
 
@@ -160,32 +136,35 @@ public final class FluidGestureInjector {
     private var isRotateOpen: Bool = false
     private var dockSwipeGeneration: UInt64 = 0
 
-    public var isDockSwipeFluidAvailable: Bool {
-        dockSwipePath != .unavailable
+    /// Only the macOS 14-26 legacy CGEvent path is verified to drive Dock animations directly.
+    /// On macOS 27+, the private SkyLight/IOHIDEvent path is experimental and unverified (WindowServer
+    /// may silently drop user-space DockSwipes), so callers must still fire deterministic actions on commit.
+    public var isDockSwipeFluidVerified: Bool {
+        dockSwipePath == .legacyCGEvent
     }
 
     public init(source: CGEventSource?) {
         self.source = source
         let majorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
         if majorVersion >= 27 {
-            if let bridge = DockSwipeHIDBridge.loadAndVerify() {
+            if let bridge = DockSwipeHIDBridge.load() {
                 self.hidBridge = bridge
                 self.dockSwipePath = .iohidSkyLight
                 AppLog.backend.info(
-                    "Fluid DockSwipe backend initialized: path=\(self.dockSwipePath.rawValue, privacy: .public) macOS=\(majorVersion, privacy: .public)"
+                    "Fluid DockSwipe backend loaded (experimental, unverified on macOS \(majorVersion, privacy: .public)): path=\(self.dockSwipePath.rawValue, privacy: .public); committed gestures will fire deterministic macOS actions"
                 )
             } else {
                 self.hidBridge = nil
                 self.dockSwipePath = .unavailable
                 AppLog.backend.warning(
-                    "macOS \(majorVersion, privacy: .public) SkyLight/IOHID DockSwipe bridge unavailable; will auto-fall back to keyboard shortcuts"
+                    "macOS \(majorVersion, privacy: .public) SkyLight/IOHID DockSwipe bridge unavailable; deterministic macOS actions will be used"
                 )
             }
         } else {
             self.hidBridge = nil
             self.dockSwipePath = .legacyCGEvent
             AppLog.backend.info(
-                "Fluid DockSwipe backend initialized: path=\(self.dockSwipePath.rawValue, privacy: .public) macOS=\(majorVersion, privacy: .public)"
+                "Fluid DockSwipe backend initialized (verified): path=\(self.dockSwipePath.rawValue, privacy: .public) macOS=\(majorVersion, privacy: .public)"
             )
         }
     }

@@ -51,18 +51,19 @@ public enum SecondaryClickMode: String, CaseIterable, Sendable, Equatable, Codab
 
 /// How macOS system gestures (Mission Control, App Expose, Spaces, Show Desktop, Launchpad, Pinch, Rotate, Smart Zoom) are injected.
 public enum GestureBackend: String, CaseIterable, Sendable, Equatable, Codable, Identifiable {
-    /// Synthesize native fluid gesture/DockControl events (IOHIDEvent via SLEventSetIOHIDEvent on macOS 27+,
-    /// legacy CGEvent fields on macOS 14-26), automatically falling back to keyboard shortcuts if unavailable.
-    case fluidPrivateEvents
-    /// Use public keyboard shortcuts / workspace actions (Control+Arrows, Cmd+[/], Cmd++/-, etc.) with no private APIs.
+    /// Use deterministic public macOS actions (Mission Control.app, Control+Arrows with fn/numpad flags,
+    /// Cmd++/-, Cmd+[/], etc.) that reliably trigger across macOS versions including macOS 27+.
     case keyboardShortcuts
+    /// Experimental: synthesize private fluid gesture/DockControl events (legacy CGEvent on macOS 14-26,
+    /// unverified IOHIDEvent via SLEventSetIOHIDEvent on macOS 27+ with deterministic commit fallback).
+    case fluidPrivateEvents
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .fluidPrivateEvents: return "Fluid Trackpad Gestures (Auto-Fallback)"
-        case .keyboardShortcuts: return "Keyboard Shortcuts Only (Public API)"
+        case .keyboardShortcuts: return "Standard macOS Actions (Recommended)"
+        case .fluidPrivateEvents: return "Fluid Trackpad Gestures (Experimental)"
         }
     }
 }
@@ -184,6 +185,10 @@ public struct TrackpadSettings: Sendable, Equatable, Codable {
     public var gestureBackend: GestureBackend
     /// Pause all trackpad input processing when true.
     public var isPaused: Bool
+    /// Internal schema version used to migrate saved defaults across releases.
+    public var settingsSchemaVersion: Int
+
+    public static let currentSchemaVersion: Int = 2
 
     public init(
         sensitivity: Double = 1.0,
@@ -213,8 +218,9 @@ public struct TrackpadSettings: Sendable, Equatable, Codable {
         threeFingerHorizontalMode: ThreeFingerHorizontalMode = .switchSpaces,
         twoFingerSwipeMode: TwoFingerSwipeMode = .phasedScroll,
         naturalScrollingMode: NaturalScrollingMode = .followSystem,
-        gestureBackend: GestureBackend = .fluidPrivateEvents,
-        isPaused: Bool = false
+        gestureBackend: GestureBackend = .keyboardShortcuts,
+        isPaused: Bool = false,
+        settingsSchemaVersion: Int = TrackpadSettings.currentSchemaVersion
     ) {
         self.sensitivity = sensitivity
         self.acceleration = acceleration
@@ -245,11 +251,14 @@ public struct TrackpadSettings: Sendable, Equatable, Codable {
         self.naturalScrollingMode = naturalScrollingMode
         self.gestureBackend = gestureBackend
         self.isPaused = isPaused
+        self.settingsSchemaVersion = settingsSchemaVersion
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = TrackpadSettings.default
+        let decodedSchema = try c.decodeIfPresent(Int.self, forKey: .settingsSchemaVersion) ?? 1
+
         self.sensitivity = try c.decodeIfPresent(Double.self, forKey: .sensitivity) ?? d.sensitivity
         self.acceleration = try c.decodeIfPresent(Double.self, forKey: .acceleration) ?? d.acceleration
         self.scrollSpeed = try c.decodeIfPresent(Double.self, forKey: .scrollSpeed) ?? d.scrollSpeed
@@ -277,8 +286,18 @@ public struct TrackpadSettings: Sendable, Equatable, Codable {
         self.threeFingerHorizontalMode = try c.decodeIfPresent(ThreeFingerHorizontalMode.self, forKey: .threeFingerHorizontalMode) ?? d.threeFingerHorizontalMode
         self.twoFingerSwipeMode = try c.decodeIfPresent(TwoFingerSwipeMode.self, forKey: .twoFingerSwipeMode) ?? d.twoFingerSwipeMode
         self.naturalScrollingMode = try c.decodeIfPresent(NaturalScrollingMode.self, forKey: .naturalScrollingMode) ?? d.naturalScrollingMode
-        self.gestureBackend = try c.decodeIfPresent(GestureBackend.self, forKey: .gestureBackend) ?? d.gestureBackend
+
+        // Schema v1 -> v2 migration: move existing installs off the unverified private fluid default
+        // onto deterministic macOS actions so system gestures work reliably on macOS 27+.
+        // Users who later explicitly opt into Experimental Fluid (saved at schema v2+) keep their choice.
+        let decodedBackend = try c.decodeIfPresent(GestureBackend.self, forKey: .gestureBackend) ?? d.gestureBackend
+        if decodedSchema < 2 && decodedBackend == .fluidPrivateEvents {
+            self.gestureBackend = .keyboardShortcuts
+        } else {
+            self.gestureBackend = decodedBackend
+        }
         self.isPaused = try c.decodeIfPresent(Bool.self, forKey: .isPaused) ?? d.isPaused
+        self.settingsSchemaVersion = max(decodedSchema, Self.currentSchemaVersion)
     }
 
     public static let `default` = TrackpadSettings()
