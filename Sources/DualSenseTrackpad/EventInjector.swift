@@ -1,15 +1,22 @@
 #if os(macOS)
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Foundation
+import os
 import TrackpadCore
 
 /// Translates `TrackpadCore.TrackpadAction` commands into native macOS `CGEvent`s,
-/// supporting both fluid private gesture synthesis and public keyboard-shortcut fallback.
+/// supporting both fluid gesture synthesis (with automatic fallback when unavailable)
+/// and public keyboard-shortcut / Accessibility actions.
 @MainActor
 public final class EventInjector {
     // Virtual keycodes (macOS HIToolbox Carbon / Events.h values, no Carbon import required).
     private enum KeyCode {
+        static let d: CGKeyCode = 0x02
+        static let r: CGKeyCode = 0x0F
+        static let l: CGKeyCode = 0x25
+        static let n: CGKeyCode = 0x2D
         static let tab: CGKeyCode = 0x30
         static let escape: CGKeyCode = 0x35
         static let command: CGKeyCode = 0x37
@@ -18,6 +25,8 @@ public final class EventInjector {
         static let equal: CGKeyCode = 0x18         // '=' / '+'
         static let minus: CGKeyCode = 0x1B         // '-'
         static let zero: CGKeyCode = 0x1D          // '0'
+        static let f11: CGKeyCode = 0x67           // Show Desktop default shortcut
+        static let f4: CGKeyCode = 0x76            // Launchpad default shortcut
         static let leftArrow: CGKeyCode = 0x7B
         static let rightArrow: CGKeyCode = 0x7C
         static let downArrow: CGKeyCode = 0x7D
@@ -31,12 +40,18 @@ public final class EventInjector {
 
     private var isLeftButtonDown: Bool = false
     private var isCommandHeldForSwitcher: Bool = false
+    private var didLogAutoFallback: Bool = false
 
     private var cursorFracX: Double = 0
     private var cursorFracY: Double = 0
     private var scrollFracX: Double = 0
     private var scrollFracY: Double = 0
     private var shortcutPinchAccum: Double = 0
+    private var shortcutRotateAccum: Double = 0
+
+    public var activeDockSwipeBackendDescription: String {
+        fluid.dockSwipePath.rawValue
+    }
 
     public init() {
         let eventSource = CGEventSource(stateID: .hidSystemState)
@@ -74,6 +89,18 @@ public final class EventInjector {
             postMouseButton(type: .rightMouseDown, button: .right, clickCount: 1)
             postMouseButton(type: .rightMouseUp, button: .right, clickCount: 1)
 
+        case .lookUp:
+            AppLog.gesture.info("Gesture recognized: lookUp -> Control+Command+D")
+            postKeyStroke(keyCode: KeyCode.d, flags: [.maskControl, .maskCommand])
+
+        case .forceClick:
+            AppLog.gesture.info("Gesture recognized: forceClick -> Control+Command+D")
+            postKeyStroke(keyCode: KeyCode.d, flags: [.maskControl, .maskCommand])
+
+        case .notificationCenter:
+            AppLog.gesture.info("Gesture recognized: notificationCenter")
+            toggleNotificationCenter()
+
         case let .scroll(deltaX, deltaY, phase, momentumPhase):
             postSmoothScroll(
                 deltaX: deltaX,
@@ -86,6 +113,13 @@ public final class EventInjector {
         case let .pinchZoom(magnificationDelta, phase):
             handlePinchZoom(
                 magnificationDelta: magnificationDelta,
+                phase: phase,
+                backend: settings.gestureBackend
+            )
+
+        case let .rotate(rotationDegrees, phase):
+            handleRotate(
+                rotationDegrees: rotationDegrees,
                 phase: phase,
                 backend: settings.gestureBackend
             )
@@ -104,19 +138,23 @@ public final class EventInjector {
                 phase: phase,
                 committedDirection: committedDirection,
                 backend: settings.gestureBackend,
-                naturalScrolling: natural
+                naturalScrolling: natural,
+                systemNaturalScrolling: systemNaturalScrolling
             )
 
         case .appSwitcherBegin:
+            AppLog.gesture.info("Gesture recognized: appSwitcherBegin")
             beginAppSwitcher()
 
         case let .appSwitcherStep(direction):
             stepAppSwitcher(direction: direction)
 
         case .appSwitcherCommit:
+            AppLog.gesture.info("Gesture recognized: appSwitcherCommit")
             commitAppSwitcher()
 
         case .appSwitcherCancel:
+            AppLog.gesture.info("Gesture recognized: appSwitcherCancel")
             cancelAppSwitcher()
 
         case .absoluteModeToggled, .pauseToggled:
@@ -124,9 +162,10 @@ public final class EventInjector {
         }
     }
 
-    /// Releases any held synthetic modifiers/buttons (e.g. on app termination).
+    /// Releases any held synthetic modifiers/buttons (e.g. on app termination or disconnect).
     public func releaseAllHeldInputs() {
         fluid.closePinchIfNeeded()
+        fluid.closeRotateIfNeeded()
         if isLeftButtonDown {
             isLeftButtonDown = false
             postMouseButton(type: .leftMouseUp, button: .left, clickCount: 1)
@@ -213,7 +252,6 @@ public final class EventInjector {
             return point
         }
 
-        // Clamp to the display that currently contains the cursor (or nearest display).
         if let currentRect = rects.first(where: { $0.contains(fallbackOrigin) }) {
             return clampPoint(point, to: currentRect)
         }
@@ -289,13 +327,18 @@ public final class EventInjector {
         event.post(tap: .cghidEventTap)
     }
 
-    // MARK: - Pinch, Smart Zoom, Navigation Swipe, Dock Swipe
+    // MARK: - Pinch, Rotate, Smart Zoom, Navigation Swipe, Dock Swipe, Notification Center
 
     private func handlePinchZoom(
         magnificationDelta: Double,
         phase: GesturePhase,
         backend: GestureBackend
     ) {
+        if phase == .began || phase == .ended {
+            AppLog.gesture.info(
+                "Gesture pinchZoom phase=\(phase.rawValue, privacy: .public) backend=\(backend.rawValue, privacy: .public)"
+            )
+        }
         switch backend {
         case .fluidPrivateEvents:
             fluid.postPinch(magnificationDelta: magnificationDelta, phase: phase)
@@ -318,7 +361,41 @@ public final class EventInjector {
         }
     }
 
+    private func handleRotate(
+        rotationDegrees: Double,
+        phase: GesturePhase,
+        backend: GestureBackend
+    ) {
+        if phase == .began || phase == .ended {
+            AppLog.gesture.info(
+                "Gesture rotate phase=\(phase.rawValue, privacy: .public) backend=\(backend.rawValue, privacy: .public)"
+            )
+        }
+        switch backend {
+        case .fluidPrivateEvents:
+            fluid.postRotation(degrees: rotationDegrees, phase: phase)
+
+        case .keyboardShortcuts:
+            if phase == .began || phase == .ended || phase == .cancelled {
+                shortcutRotateAccum = 0
+                return
+            }
+            shortcutRotateAccum += rotationDegrees
+            let stepDegrees = 45.0
+            // Positive = CCW (Cmd+L in Preview/Photos), Negative = CW (Cmd+R).
+            while shortcutRotateAccum >= stepDegrees {
+                postKeyStroke(keyCode: KeyCode.l, flags: .maskCommand)
+                shortcutRotateAccum -= stepDegrees
+            }
+            while shortcutRotateAccum <= -stepDegrees {
+                postKeyStroke(keyCode: KeyCode.r, flags: .maskCommand)
+                shortcutRotateAccum += stepDegrees
+            }
+        }
+    }
+
     private func handleSmartZoom(backend: GestureBackend) {
+        AppLog.gesture.info("Gesture smartZoom backend=\(backend.rawValue, privacy: .public)")
         switch backend {
         case .fluidPrivateEvents:
             fluid.postSmartZoom()
@@ -328,6 +405,9 @@ public final class EventInjector {
     }
 
     private func handleNavigationSwipe(direction: NavigationDirection, backend: GestureBackend) {
+        AppLog.gesture.info(
+            "Gesture navigationSwipe dir=\(String(describing: direction), privacy: .public) backend=\(backend.rawValue, privacy: .public)"
+        )
         switch backend {
         case .fluidPrivateEvents:
             fluid.postNavigationSwipe(direction: direction)
@@ -344,36 +424,166 @@ public final class EventInjector {
         phase: GesturePhase,
         committedDirection: SwipeDirection?,
         backend: GestureBackend,
-        naturalScrolling: Bool
+        naturalScrolling: Bool,
+        systemNaturalScrolling: Bool
     ) {
-        switch backend {
-        case .fluidPrivateEvents:
-            fluid.postDockSwipe(
+        if phase == .began {
+            let effectiveBackend = (backend == .fluidPrivateEvents && fluid.isDockSwipeFluidAvailable)
+                ? fluid.dockSwipePath.rawValue
+                : "keyboard-shortcuts"
+            AppLog.gesture.info(
+                "Gesture dockSwipe began axis=\(axis.rawValue, privacy: .public) backend=\(effectiveBackend, privacy: .public)"
+            )
+        } else if phase == .ended || phase == .cancelled {
+            AppLog.gesture.info(
+                "Gesture dockSwipe end axis=\(axis.rawValue, privacy: .public) phase=\(phase.rawValue, privacy: .public) progress=\(progress, format: .fixed(precision: 2), privacy: .public) committed=\(String(describing: committedDirection), privacy: .public)"
+            )
+        }
+
+        if backend == .fluidPrivateEvents {
+            let posted = fluid.postDockSwipe(
                 axis: axis,
                 progress: progress,
                 velocity: velocity,
                 phase: phase,
-                naturalScrolling: naturalScrolling
+                committedDirection: committedDirection,
+                naturalScrolling: naturalScrolling,
+                systemNaturalScrolling: systemNaturalScrolling
             )
-
-        case .keyboardShortcuts:
-            guard phase == .ended, let direction = committedDirection else { return }
-            switch direction {
-            case .up:
-                // Mission Control default macOS shortcut: Control + Up Arrow.
-                postKeyStroke(keyCode: KeyCode.upArrow, flags: .maskControl)
-            case .down:
-                // Application Windows (App Expose) default macOS shortcut: Control + Down Arrow.
-                postKeyStroke(keyCode: KeyCode.downArrow, flags: .maskControl)
-            case .left:
-                // Natural scrolling: swipe fingers left -> move to space on right (Control + Right).
-                let key = naturalScrolling ? KeyCode.rightArrow : KeyCode.leftArrow
-                postKeyStroke(keyCode: key, flags: .maskControl)
-            case .right:
-                let key = naturalScrolling ? KeyCode.leftArrow : KeyCode.rightArrow
-                postKeyStroke(keyCode: key, flags: .maskControl)
+            if posted {
+                return
+            }
+            if !didLogAutoFallback {
+                didLogAutoFallback = true
+                AppLog.backend.warning(
+                    "Fluid DockSwipe unavailable; auto-falling back to keyboard shortcuts for Mission Control / App Expose / Spaces / Show Desktop / Launchpad"
+                )
             }
         }
+
+        // Keyboard shortcut / public-API fallback.
+        guard phase == .ended, let direction = committedDirection else { return }
+        postDockSwipeShortcut(direction: direction, naturalScrolling: naturalScrolling)
+    }
+
+    private func postDockSwipeShortcut(direction: SwipeDirection, naturalScrolling: Bool) {
+        AppLog.backend.info(
+            "Executing DockSwipe fallback shortcut direction=\(String(describing: direction), privacy: .public)"
+        )
+        switch direction {
+        case .up:
+            postKeyStroke(keyCode: KeyCode.upArrow, flags: .maskControl)
+        case .down:
+            postKeyStroke(keyCode: KeyCode.downArrow, flags: .maskControl)
+        case .left:
+            let key = naturalScrolling ? KeyCode.rightArrow : KeyCode.leftArrow
+            postKeyStroke(keyCode: key, flags: .maskControl)
+        case .right:
+            let key = naturalScrolling ? KeyCode.leftArrow : KeyCode.rightArrow
+            postKeyStroke(keyCode: key, flags: .maskControl)
+        case .spread:
+            postKeyStroke(keyCode: KeyCode.f11, flags: [])
+        case .pinchIn:
+            openAppsOrLaunchpad()
+        }
+    }
+
+    private func openAppsOrLaunchpad() {
+        let candidates = [
+            URL(fileURLWithPath: "/System/Applications/Apps.app"),
+            URL(fileURLWithPath: "/System/Applications/Launchpad.app"),
+        ]
+        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.openApplication(
+                at: url,
+                configuration: NSWorkspace.OpenConfiguration(),
+                completionHandler: nil
+            )
+            return
+        }
+        postKeyStroke(keyCode: KeyCode.f4, flags: [])
+    }
+
+    private func toggleNotificationCenter() {
+        // On macOS 27.2+, AXPress on the clock can flash Notification Center open and shut;
+        // clicking the clock's frame via CGEvent and restoring the cursor toggles it cleanly.
+        if let clockCenter = menuBarClockCenter() {
+            let savedCursor = currentCursorLocation()
+            if let down = CGEvent(
+                mouseEventSource: source,
+                mouseType: .leftMouseDown,
+                mouseCursorPosition: clockCenter,
+                mouseButton: .left
+            ),
+               let up = CGEvent(
+                mouseEventSource: source,
+                mouseType: .leftMouseUp,
+                mouseCursorPosition: clockCenter,
+                mouseButton: .left
+            ) {
+                down.post(tap: .cghidEventTap)
+                up.post(tap: .cghidEventTap)
+                if let restore = CGEvent(
+                    mouseEventSource: source,
+                    mouseType: .mouseMoved,
+                    mouseCursorPosition: savedCursor,
+                    mouseButton: .left
+                ) {
+                    restore.post(tap: .cghidEventTap)
+                }
+                AppLog.backend.info("Toggled Notification Center via menu-bar clock click")
+                return
+            }
+        }
+        // Fallback: macOS Fn+N Notification Center shortcut.
+        AppLog.backend.info("Toggled Notification Center via Fn+N fallback")
+        postKeyStroke(keyCode: KeyCode.n, flags: .maskSecondaryFn)
+    }
+
+    private func menuBarClockCenter() -> CGPoint? {
+        guard let cc = NSWorkspace.shared.runningApplications.first(
+            where: { $0.bundleIdentifier == "com.apple.controlcenter" }
+        ) else { return nil }
+
+        let appElement = AXUIElementCreateApplication(cc.processIdentifier)
+        var menuBarRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, "AXExtrasMenuBar" as CFString, &menuBarRef) == .success,
+              let menuBar = menuBarRef,
+              CFGetTypeID(menuBar) == AXUIElementGetTypeID()
+        else { return nil }
+
+        var childrenRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(menuBar as! AXUIElement, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+              let items = childrenRef as? [AXUIElement]
+        else { return nil }
+
+        for item in items {
+            var idRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(item, kAXIdentifierAttribute as CFString, &idRef) == .success,
+                  let identifier = idRef as? String,
+                  identifier.lowercased().contains("clock")
+            else { continue }
+
+            var posRef: CFTypeRef?
+            var sizeRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(item, kAXPositionAttribute as CFString, &posRef) == .success,
+                  AXUIElementCopyAttributeValue(item, kAXSizeAttribute as CFString, &sizeRef) == .success,
+                  let posVal = posRef,
+                  let sizeVal = sizeRef,
+                  CFGetTypeID(posVal) == AXValueGetTypeID(),
+                  CFGetTypeID(sizeVal) == AXValueGetTypeID()
+            else { continue }
+
+            var pos = CGPoint.zero
+            var size = CGSize.zero
+            if AXValueGetValue(posVal as! AXValue, .cgPoint, &pos),
+               AXValueGetValue(sizeVal as! AXValue, .cgSize, &size),
+               size.width > 0, size.height > 0
+            {
+                return CGPoint(x: pos.x + size.width * 0.5, y: pos.y + size.height * 0.5)
+            }
+        }
+        return nil
     }
 
     // MARK: - App Switcher Scrub (Cmd+Tab)

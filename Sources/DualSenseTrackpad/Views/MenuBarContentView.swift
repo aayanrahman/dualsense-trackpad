@@ -46,10 +46,10 @@ public struct MenuBarContentView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("3-Finger Modifier: \(settingsStore.settings.threeFingerModifier.rawValue)")
+                Text("3-Finger: \(settingsStore.settings.threeFingerModifier.rawValue) · 4-Finger: \(settingsStore.settings.fourFingerModifier.rawValue)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("Combos: L3+R3 Absolute · Create+Options Pause")
+                Text("Combos: Hold L3+R3 (1s) Absolute · Create+Options Pause")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }

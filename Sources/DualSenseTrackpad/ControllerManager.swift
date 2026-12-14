@@ -2,6 +2,7 @@
 import Combine
 import Foundation
 import GameController
+import os
 import TrackpadCore
 
 /// Discovers and reads live touchpad & button state from a connected PS5 DualSense
@@ -13,6 +14,7 @@ public final class ControllerManager: ObservableObject {
     @Published public private(set) var batteryLevel: Float?
 
     public var threeFingerModifier: ModifierButton = .l1
+    public var fourFingerModifier: ModifierButton = .l1AndR1
     public var appSwitcherModifier: ModifierButton = .r1
 
     public var onSample: ((TouchSample) -> Void)?
@@ -24,9 +26,11 @@ public final class ControllerManager: ObservableObject {
         let primaryPad: GCControllerDirectionPad
         let secondaryPad: GCControllerDirectionPad
         let padButton: GCControllerButtonInput
+        let padKind: String
     }
 
     private var attached: AttachedPad?
+    private var touchFilter = DualSenseTouchFilter()
     private var connectObserver: NSObjectProtocol?
     private var disconnectObserver: NSObjectProtocol?
 
@@ -91,7 +95,8 @@ public final class ControllerManager: ObservableObject {
                 gamepad: dualSense,
                 primaryPad: dualSense.touchpadPrimary,
                 secondaryPad: dualSense.touchpadSecondary,
-                padButton: dualSense.touchpadButton
+                padButton: dualSense.touchpadButton,
+                padKind: "GCDualSenseGamepad"
             )
         } else if let dualShock = controller.extendedGamepad as? GCDualShockGamepad {
             pad = AttachedPad(
@@ -99,7 +104,8 @@ public final class ControllerManager: ObservableObject {
                 gamepad: dualShock,
                 primaryPad: dualShock.touchpadPrimary,
                 secondaryPad: dualShock.touchpadSecondary,
-                padButton: dualShock.touchpadButton
+                padButton: dualShock.touchpadButton,
+                padKind: "GCDualShockGamepad"
             )
         } else {
             pad = nil
@@ -108,11 +114,17 @@ public final class ControllerManager: ObservableObject {
         guard let pad else { return false }
 
         detachCurrent()
+        touchFilter.reset()
         controller.handlerQueue = .main
         attached = pad
         isConnected = true
-        controllerName = controller.vendorName ?? "DualSense Wireless Controller"
+        let name = controller.vendorName ?? "DualSense Wireless Controller"
+        controllerName = name
         batteryLevel = controller.battery?.batteryLevel
+
+        AppLog.controller.info(
+            "Controller attached: name=\(name, privacy: .public) profile=\(pad.padKind, privacy: .public)"
+        )
 
         // The extended-gamepad handler doesn't fire for DualSense touchpad elements,
         // so the touchpad surfaces and click need their own handlers.
@@ -133,7 +145,9 @@ public final class ControllerManager: ObservableObject {
 
     private func handleDisconnect(_ controller: GCController) {
         guard attached?.controller === controller else { return }
+        let name = controllerName
         detachCurrent()
+        AppLog.controller.info("Controller disconnected: name=\(name, privacy: .public)")
         onDisconnect?()
 
         // Fall back to another connected DualSense if one is available.
@@ -151,6 +165,7 @@ public final class ControllerManager: ObservableObject {
             current.secondaryPad.valueChangedHandler = nil
             current.padButton.valueChangedHandler = nil
         }
+        touchFilter.reset()
         attached = nil
         isConnected = false
         controllerName = "No Controller"
@@ -164,12 +179,12 @@ public final class ControllerManager: ObservableObject {
             batteryLevel = level
         }
 
-        let primary = TouchPoint.fromDualSense(
+        let primary = touchFilter.filter(
             slot: 0,
             rawX: pad.primaryPad.xAxis.value,
             rawY: pad.primaryPad.yAxis.value
         )
-        let secondary = TouchPoint.fromDualSense(
+        let secondary = touchFilter.filter(
             slot: 1,
             rawX: pad.secondaryPad.xAxis.value,
             rawY: pad.secondaryPad.yAxis.value
@@ -187,6 +202,7 @@ public final class ControllerManager: ObservableObject {
             secondary: secondary,
             isPadButtonPressed: pad.padButton.isPressed,
             isThreeFingerModifierHeld: isModifierPressed(threeFingerModifier, on: gp),
+            isFourFingerModifierHeld: isModifierPressed(fourFingerModifier, on: gp),
             isAppSwitcherModifierHeld: isModifierPressed(appSwitcherModifier, on: gp),
             isAbsoluteModeToggleComboPressed: l3 && r3,
             isPauseToggleComboPressed: create && options
@@ -199,6 +215,7 @@ public final class ControllerManager: ObservableObject {
         switch modifier {
         case .l1: return gamepad.leftShoulder.isPressed
         case .r1: return gamepad.rightShoulder.isPressed
+        case .l1AndR1: return gamepad.leftShoulder.isPressed && gamepad.rightShoulder.isPressed
         case .l2: return gamepad.leftTrigger.value > 0.35
         case .r2: return gamepad.rightTrigger.value > 0.35
         case .l3: return gamepad.leftThumbstickButton?.isPressed ?? false

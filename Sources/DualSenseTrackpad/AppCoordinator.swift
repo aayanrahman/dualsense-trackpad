@@ -2,6 +2,7 @@
 import AppKit
 import Combine
 import Foundation
+import os
 import TrackpadCore
 
 /// Top-level coordinator wiring `ControllerManager` -> `TrackpadEngine` -> `EventInjector`
@@ -37,6 +38,7 @@ public final class AppCoordinator: ObservableObject {
         self.injector = EventInjector()
 
         controller.threeFingerModifier = store.settings.threeFingerModifier
+        controller.fourFingerModifier = store.settings.fourFingerModifier
         controller.appSwitcherModifier = store.settings.appSwitcherModifier
 
         store.onChange = { [weak self] newSettings in
@@ -44,6 +46,7 @@ public final class AppCoordinator: ObservableObject {
             let wasPaused = self.engine.settings.isPaused
             self.engine.settings = newSettings
             self.controllerManager.threeFingerModifier = newSettings.threeFingerModifier
+            self.controllerManager.fourFingerModifier = newSettings.fourFingerModifier
             self.controllerManager.appSwitcherModifier = newSettings.appSwitcherModifier
             if newSettings.isPaused && !wasPaused {
                 self.dispatchActions(self.engine.reset())
@@ -136,10 +139,12 @@ public final class AppCoordinator: ObservableObject {
         for action in actions {
             switch action {
             case let .absoluteModeToggled(enabled):
+                AppLog.gesture.info("Absolute mode toggled via L3+R3 hold: enabled=\(enabled, privacy: .public)")
                 if settingsStore.settings.absoluteMode != enabled {
                     settingsStore.settings.absoluteMode = enabled
                 }
             case let .pauseToggled(paused):
+                AppLog.gesture.info("Trackpad pause toggled: paused=\(paused, privacy: .public)")
                 if settingsStore.settings.isPaused != paused {
                     settingsStore.settings.isPaused = paused
                 }

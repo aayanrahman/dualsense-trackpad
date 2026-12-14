@@ -79,36 +79,53 @@ DualSenseTrackpad injects pointer movement, clicks, scrolling, and gestures via 
 | Action | Default Input | Configurable? |
 |---|---|---|
 | Emulated 3-finger gestures | Hold **L1** + 2 fingers on touchpad | Yes (Settings) |
+| Emulated 4-finger system gestures | Hold **L1 + R1** + 2 fingers on touchpad | Yes (Settings) |
 | App Switcher scrub (`Cmd+Tab`) | Hold **R1** + 2-finger horizontal drag | Yes (Settings) |
-| Toggle Absolute Mode | Press **L3 + R3** together | Also in Menu Bar / Settings |
+| Force Click / Quick Look | Hold touchpad click stationary (~0.5s) or **L1 + click** | Toggleable in Settings |
+| Toggle Absolute Mode | **Hold L3 + R3 for 1 second** (default: Relative) | Also in Menu Bar / Settings |
 | Pause / Resume trackpad | Press **Create + Options** together | Also in Menu Bar / Settings |
 
 ---
 
 ## MacBook Trackpad Gesture Compatibility
 
-Because the PS5 DualSense capacitive sensor and Apple's `GCDualSenseGamepad` API expose **at most 2 simultaneous touch points** (`touchpadPrimary`, `touchpadSecondary`) and a **single binary mechanical click switch** (`touchpadButton`), gestures map as follows:
+Because the PS5 DualSense capacitive sensor and Apple's `GCDualSenseGamepad` API expose **at most 2 simultaneous touch points** (`touchpadPrimary`, `touchpadSecondary`) and a **single binary mechanical click switch** (`touchpadButton`), every gesture from **System Settings → Trackpad** (and Accessibility Trackpad Options) is mapped as follows:
 
-| MacBook Trackpad Gesture | Status | How DualSenseTrackpad Handles It | Notes / Hardware Constraint |
+| macOS Trackpad Gesture | Native / Emulated | DualSense Input (Default) | Injection Path (Fluid → Fallback) |
 |---|---|---|---|
-| **1-finger pointer move** (relative + acceleration) | **Matched** | Physical mm-scaled nonlinear acceleration curve matching macOS precision-to-flick feel | Isotropically compensates for DualSense's ~52×23mm aspect ratio |
-| **Absolute pad-to-screen mode** | **Extra** | Maps full pad (with configurable edge margin) directly to the active display | Toggle via `L3 + R3` or Menu Bar / Settings |
-| **1-finger tap to click / double-tap** | **Matched** | Short stationary tap emits click (`clickCount` 1–3) | Toggleable in Settings |
-| **Physical pad click & click-drag** | **Matched** | `touchpadButton` presses left mouse down; drag moves pointer with `.leftMouseDragged` | Full drag support across windows/text |
-| **Tap-and-drag** | **Matched** | Tap then quickly touch & move (or briefly hold) drags with `.leftMouseDown` until lift | Toggleable in Settings |
-| **2-finger tap / click = Right-click** | **Matched** | 2-finger tap (or physical click with 2 fingers down) sends secondary click | Physical 2-finger click is immediate (0ms delay) |
-| **2-finger smooth scroll + momentum** | **Matched** | Continuous pixel `CGEvent` scroll with `scrollPhase` + 120Hz `momentumPhase` inertia | Respects macOS Natural Scrolling (`com.apple.swipescrolldirection`) |
-| **2-finger horizontal swipe (Back/Forward)** | **Matched** | Smooth phased horizontal scroll drives Safari/Chrome/Finder page curtain natively; optional discrete Navigation Swipe mode (`kIOHIDEventTypeNavigationSwipe` / `Cmd+[/]`) | Selectable in Settings |
-| **2-finger pinch to zoom** | **Matched** | Logarithmic separation ratio mapped to native `CGEvent` magnify (`kIOHIDEventTypeZoom`) | Public `Cmd++` / `Cmd+-` fallback in Keyboard Shortcuts mode |
-| **2-finger double-tap = Smart Zoom** | **Matched** | Sends native `kIOHIDEventTypeZoomToggle` | Public `Cmd+0` fallback in Keyboard Shortcuts mode |
-| **3-finger swipe up = Mission Control** | **Emulated** | Hold **L1** + 2-finger swipe up drives live DockSwipe progress; release to pick any window with 1 finger + tap | DualSense hardware reports max 2 simultaneous fingers; `Control+Up` fallback available |
-| **3-finger swipe down = App Exposé** | **Emulated** | Hold **L1** + 2-finger swipe down drives live DockSwipe progress | `Control+Down` fallback available |
-| **3-finger left/right = Switch Spaces** | **Emulated** | Hold **L1** + 2-finger swipe left/right drives live horizontal DockSwipe | `Control+Left/Right` fallback available |
-| **3-finger App Switcher scrub (`Cmd+Tab`)** | **Emulated** | Hold **R1** (or set L1 horizontal default) + 2-finger horizontal drag holds `Cmd`, steps `Tab`/`Shift+Tab`, releases on lift | Selects highlighted app when fingers or modifier lift |
-| **2-finger rotate** | **Not yet implemented** | Hardware supports 2 contacts; can be added via `kIOHIDEventTypeRotation` (`5`) | Good starter PR for contributors |
-| **True unassisted 3/4/5-finger gestures** (native 3-finger drag, 4-finger Show Desktop / Launchpad pinch without modifier) | **Impossible** | Cannot be sensed without a button modifier | DualSense touchpad hardware & `GCDualSenseGamepad` report at most 2 simultaneous touch slots |
-| **Force Click / Look Up / variable click pressure** | **Impossible** | Not supported | DualSense `touchpadButton` is a binary mechanical switch with no surface pressure (z-force) sensor |
-| **Dead-center stationary touch at exact `(0.0, 0.0)`** | **SDK quirk** | Treated as finger-lifted until coordinates move off exact zero | `GameController` exposes no explicit "touch active" boolean — lifted fingers report `(0, 0)` |
+| **1-finger pointer move** (relative + acceleration) | **Native** | 1-finger slide (default mode) | `CGEvent` `.mouseMoved` with isotropic mm-scaled nonlinear acceleration |
+| **Absolute pad-to-screen mode** | **Extra** | Hold **L3 + R3** (1s) or Menu Bar / Settings | `CGEvent` `.mouseMoved` mapped to active display with edge margin |
+| **Tap to click / double- / triple-tap** | **Native** | 1-finger tap (1–3x) | `CGEvent` `.leftMouseDown` + `.leftMouseUp` |
+| **Click-and-drag** | **Native** | Press physical touchpad button + slide | `CGEvent` `.leftMouseDown` → `.leftMouseDragged` → `.leftMouseUp` |
+| **Tap-and-a-half drag (+ optional Drag Lock)** | **Native** | Tap, then immediately touch & drag *(optional Drag Lock holds until next tap/click)* | `CGEvent` `.leftMouseDown` → `.leftMouseDragged` → `.leftMouseUp` |
+| **Secondary click (Right-click)** | **Native** | 2-finger tap / 2-finger click *(or Bottom-Right / Bottom-Left corner click in Settings)* | `CGEvent` `.rightMouseDown` + `.rightMouseUp` |
+| **Look Up & Data Detectors (3-finger tap)** | **Emulated** | Hold **L1** + 2-finger tap | `Control + Command + D` |
+| **Force Click / Quick Look** | **Emulated** | Hold touchpad click stationary (~0.5s) or **L1 + click** | `Control + Command + D` |
+| **Three-Finger Drag** *(Accessibility)* | **Emulated** | Hold **L1** + 2-finger drag *(when enabled in Settings; 4-finger modifier still drives Spaces/Mission Control)* | `CGEvent` `.leftMouseDown` → `.leftMouseDragged` → `.leftMouseUp` |
+| **2-finger scroll + momentum + natural direction** | **Native** | 2-finger slide (vertical & horizontal) with velocity acceleration and 65ms-window momentum | Continuous pixel `CGEvent` scroll with `CGScrollPhase` + 120Hz `CGMomentumScrollPhase` |
+| **Pinch to zoom in/out** | **Native** | 2-finger pinch / spread | `CGEvent` type 29 `kIOHIDEventTypeZoom` (8) → `Cmd++` / `Cmd+-` |
+| **Smart Zoom** | **Native** | 2-finger double-tap | `CGEvent` type 29 `kIOHIDEventTypeZoomToggle` (22) → `Cmd+0` |
+| **Rotate** | **Native** | 2 fingers orbiting around each other | `CGEvent` type 29 `kIOHIDEventTypeRotation` (5) → `Cmd+L` / `Cmd+R` |
+| **Swipe between pages (2-finger)** | **Native** | 2-finger horizontal swipe (phased scroll or discrete nav swipe) | Phased horizontal scroll or `kIOHIDEventTypeNavigationSwipe` (16) → `Cmd+[/]` |
+| **Swipe between pages (3-finger variant)** | **Emulated** | Hold **L1** + 2-finger horizontal swipe *(when 3-Finger Horizontal = Swipe Between Pages)* | `kIOHIDEventTypeNavigationSwipe` (16) → `Cmd+[/]` |
+| **Notification Center** | **Native** | 2-finger swipe left starting from right edge of pad | Menu-bar clock click via Accessibility coordinates (cursor restored) → `Fn+N` |
+| **Mission Control (3/4-finger swipe up)** | **Emulated** | Hold **L1** (or **L1+R1**) + 2-finger swipe up | macOS 27 `IOHIDEvent` DockSwipe via `SLEventSetIOHIDEvent` (legacy CGEvent on 14–26) → auto-fallback `Control+Up` |
+| **App Exposé (3/4-finger swipe down)** | **Emulated** | Hold **L1** (or **L1+R1**) + 2-finger swipe down | macOS 27 `IOHIDEvent` DockSwipe via `SLEventSetIOHIDEvent` → auto-fallback `Control+Down` |
+| **Swipe between full-screen apps / Spaces** | **Emulated** | Hold **L1** (or **L1+R1**) + 2-finger swipe left/right | macOS 27 `IOHIDEvent` DockSwipe via `SLEventSetIOHIDEvent` → auto-fallback `Control+Left/Right` |
+| **Show Desktop (spread thumb + 3 fingers)** | **Emulated** | Hold **L1** (or **L1+R1**) + 2-finger spread apart | macOS 27 `IOHIDEvent` DockSwipe pinch (`motion=3`, `+progress`) → auto-fallback `F11` |
+| **Launchpad / Apps (pinch thumb + 3 fingers)** | **Emulated** | Hold **L1** (or **L1+R1**) + 2-finger pinch together | macOS 27 `IOHIDEvent` DockSwipe pinch (`motion=3`, `-progress`) → auto-fallback open `Apps.app` / `Launchpad.app` |
+| **App Switcher scrub (`Cmd+Tab`)** | **Extra** | Hold **R1** + 2-finger horizontal drag *(or set 3-Finger Horizontal = App Switcher)* | Holds `Command`, steps `Tab`/`Shift+Tab`, releases on lift |
+| **Variable z-force haptic pressure** | **Hardware limit** | Binary click switch only; Force Click emulated via hold-click / `L1+click` | DualSense `touchpadButton` has no pressure sensor |
+
+---
+
+## Diagnostics (`log stream`)
+
+DualSenseTrackpad logs controller attachment, recognized gestures, and the active gesture backend (e.g. `iohid-skylight`, `legacy-cgevent`, or `keyboard-shortcuts` auto-fallback) using Apple's unified `os.Logger` under subsystem `com.aayanrahman.DualSenseTrackpad`:
+
+```bash
+log stream --predicate 'subsystem == "com.aayanrahman.DualSenseTrackpad"' --level info
+```
 
 ---
 
