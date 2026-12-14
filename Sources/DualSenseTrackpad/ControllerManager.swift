@@ -114,10 +114,19 @@ public final class ControllerManager: ObservableObject {
         controllerName = controller.vendorName ?? "DualSense Wireless Controller"
         batteryLevel = controller.battery?.batteryLevel
 
+        // The extended-gamepad handler doesn't fire for DualSense touchpad elements,
+        // so the touchpad surfaces and click need their own handlers.
         pad.gamepad.valueChangedHandler = { [weak self] _, _ in
-            Task { @MainActor [weak self] in
-                self?.emitCurrentSample()
-            }
+            Task { @MainActor [weak self] in self?.emitCurrentSample() }
+        }
+        pad.primaryPad.valueChangedHandler = { [weak self] _, _, _ in
+            Task { @MainActor [weak self] in self?.emitCurrentSample() }
+        }
+        pad.secondaryPad.valueChangedHandler = { [weak self] _, _, _ in
+            Task { @MainActor [weak self] in self?.emitCurrentSample() }
+        }
+        pad.padButton.valueChangedHandler = { [weak self] _, _, _ in
+            Task { @MainActor [weak self] in self?.emitCurrentSample() }
         }
         return true
     }
@@ -138,6 +147,9 @@ public final class ControllerManager: ObservableObject {
     private func detachCurrent() {
         if let current = attached {
             current.gamepad.valueChangedHandler = nil
+            current.primaryPad.valueChangedHandler = nil
+            current.secondaryPad.valueChangedHandler = nil
+            current.padButton.valueChangedHandler = nil
         }
         attached = nil
         isConnected = false
