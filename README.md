@@ -28,7 +28,7 @@ Most gamepad-to-mouse tools feel like an analog stick pretending to be a mouse. 
 2. Unzip the archive and move **`DualSenseTrackpad.app`** into `/Applications`.
 3. **First launch** *(required because builds are ad-hoc signed and not notarized yet)*:
    - **Right-click** `DualSenseTrackpad.app` in `/Applications` and choose **Open**, then click **Open**.
-   - If macOS still blocks the launch, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+   - If macOS still blocks the launch, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**. Apple explains this step in [Open a Mac app from an unknown developer](https://support.apple.com/en-ca/102482).
 4. Grant **Accessibility** permission when prompted (or enable **DualSenseTrackpad** in **System Settings → Privacy & Security → Accessibility**).
 5. Connect your **PS5 DualSense** via **USB-C** or **Bluetooth** *(DualShock 4 touchpads also work via Apple's `GameController` framework)*.
 
