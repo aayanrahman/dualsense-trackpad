@@ -25,12 +25,14 @@ public enum GesturePhase: Int64, Sendable, Equatable, Hashable {
     case cancelled = 8
 }
 
-/// Axis for macOS DockSwipe gestures (matches undocumented CGEvent field 123).
+/// Axis for macOS DockSwipe gestures (matches undocumented CGEvent field 123 / IOHIDEventFieldDockSwipeMotion).
 public enum DockSwipeAxis: Int64, Sendable, Equatable, Hashable {
-    /// Horizontal 3-finger swipe (Spaces / full-screen apps).
+    /// Horizontal 3/4-finger swipe (Spaces / full-screen apps).
     case horizontal = 1
-    /// Vertical 3-finger swipe (Mission Control / App Expose).
+    /// Vertical 3/4-finger swipe (Mission Control / App Expose).
     case vertical = 2
+    /// Pinch / spread gesture (Show Desktop / Launchpad / Apps).
+    case pinch = 3
 }
 
 /// Horizontal direction for App Switcher stepping.
@@ -39,18 +41,22 @@ public enum HorizontalDirection: Sendable, Equatable, Hashable {
     case right
 }
 
-/// Semantic history navigation direction for two-finger horizontal swipes.
+/// Semantic history navigation direction for horizontal page swipes.
 public enum NavigationDirection: Sendable, Equatable, Hashable {
     case back
     case forward
 }
 
-/// Cardinal swipe direction for committed gestures (used by shortcut fallback).
+/// Committed direction for DockSwipe gestures (used by shortcut fallback and phase resolution).
 public enum SwipeDirection: Sendable, Equatable, Hashable {
     case up
     case down
     case left
     case right
+    /// Spread thumb + fingers apart (Show Desktop).
+    case spread
+    /// Pinch thumb + fingers together (Launchpad / Apps).
+    case pinchIn
 }
 
 /// Pure output commands produced by `TrackpadEngine` for the macOS platform layer to inject.
@@ -61,7 +67,7 @@ public enum TrackpadAction: Sendable, Equatable {
     /// Move the cursor to a normalized screen position (`0...1` left-to-right, `0...1` top-to-bottom).
     case moveCursorAbsolute(normalizedX: Double, normalizedY: Double)
 
-    /// Press and hold the primary mouse button (used for click-drag and tap-drag).
+    /// Press and hold the primary mouse button (used for click-drag, tap-drag, and three-finger drag).
     case leftMouseDown(clickCount: Int)
 
     /// Release the primary mouse button.
@@ -72,6 +78,15 @@ public enum TrackpadAction: Sendable, Equatable {
 
     /// Secondary (right) click.
     case rightClick
+
+    /// Look Up & Data Detectors (emulated 3-finger tap).
+    case lookUp
+
+    /// Force Click / Quick Look (emulated via long stationary press or modifier + click).
+    case forceClick
+
+    /// Toggle macOS Notification Center (2-finger swipe left from right edge).
+    case notificationCenter
 
     /// Smooth pixel trackpad scroll event with macOS scroll and momentum phases.
     /// Positive `deltaY` scrolls content downward (viewport moves up), matching macOS `CGEvent` conventions.
@@ -85,13 +100,16 @@ public enum TrackpadAction: Sendable, Equatable {
     /// Fluid pinch-to-zoom magnification event (positive delta zooms in, negative zooms out).
     case pinchZoom(magnificationDelta: Double, phase: GesturePhase)
 
+    /// Fluid two-finger rotation event in degrees (positive = counter-clockwise, negative = clockwise, matching AppKit).
+    case rotate(rotationDegrees: Double, phase: GesturePhase)
+
     /// Two-finger double-tap Smart Zoom toggle.
     case smartZoom
 
-    /// Discrete two-finger horizontal navigation swipe (Back / Forward).
+    /// Discrete horizontal navigation swipe (Back / Forward).
     case navigationSwipe(direction: NavigationDirection)
 
-    /// Emulated 3-finger fluid Dock gesture (Mission Control, App Expose, Space switching).
+    /// Emulated 3/4-finger fluid Dock gesture (Mission Control, App Expose, Space switching, Show Desktop, Launchpad/Apps).
     /// `progress` is signed cumulative progress (typically `-1...1`); `velocity` is exit velocity on `.ended`;
     /// `committedDirection` is non-nil on `.ended` when the gesture crossed commit thresholds.
     case dockSwipe(
@@ -114,7 +132,7 @@ public enum TrackpadAction: Sendable, Equatable {
     /// Cancel App Switcher (`Escape`, then release Command).
     case appSwitcherCancel
 
-    /// Absolute mode was toggled via controller button combo.
+    /// Absolute mode was toggled via controller button hold combo.
     case absoluteModeToggled(enabled: Bool)
 
     /// Pause state was toggled via controller button combo.

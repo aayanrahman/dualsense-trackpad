@@ -3,23 +3,33 @@ import XCTest
 @testable import TrackpadCore
 
 final class SettingsAndEdgeCasesTests: XCTestCase {
-    func testAbsoluteModeToggleComboIsEdgeTriggered() {
+    func testAbsoluteModeDefaultsToRelativeAndRequiresOneSecondHold() {
         let engine = TrackpadEngine()
+        XCTAssertFalse(engine.settings.absoluteMode, "Default cursor mode must be relative (non-absolute)")
+
+        // Accidental brief press (0.4s) must NOT toggle absolute mode.
+        XCTAssertTrue(engine.process(TouchSample(timestamp: 0.00, isAbsoluteModeToggleComboPressed: true)).isEmpty)
+        XCTAssertTrue(engine.tick(timestamp: 0.40).isEmpty)
+        XCTAssertTrue(engine.process(TouchSample(timestamp: 0.45, isAbsoluteModeToggleComboPressed: false)).isEmpty)
         XCTAssertFalse(engine.settings.absoluteMode)
 
-        let press1 = engine.process(TouchSample(timestamp: 0.00, isAbsoluteModeToggleComboPressed: true))
-        XCTAssertEqual(press1, [.absoluteModeToggled(enabled: true)])
+        // Deliberate 1.0s hold (even without touching the pad -> fired via tick) toggles on.
+        XCTAssertTrue(engine.process(TouchSample(timestamp: 1.00, isAbsoluteModeToggleComboPressed: true)).isEmpty)
+        XCTAssertTrue(engine.tick(timestamp: 1.90).isEmpty)
+        let toggledOn = engine.tick(timestamp: 2.00)
+        XCTAssertEqual(toggledOn, [.absoluteModeToggled(enabled: true)])
         XCTAssertTrue(engine.settings.absoluteMode)
 
-        // Holding combo must not re-toggle.
-        let held = engine.process(TouchSample(timestamp: 0.02, isAbsoluteModeToggleComboPressed: true))
-        XCTAssertTrue(held.isEmpty)
+        // Continuing to hold must not re-toggle.
+        XCTAssertTrue(engine.tick(timestamp: 3.50).isEmpty)
+        XCTAssertTrue(engine.process(TouchSample(timestamp: 3.60, isAbsoluteModeToggleComboPressed: true)).isEmpty)
         XCTAssertTrue(engine.settings.absoluteMode)
 
-        // Release and press again -> toggles back off.
-        _ = engine.process(TouchSample(timestamp: 0.04, isAbsoluteModeToggleComboPressed: false))
-        let press2 = engine.process(TouchSample(timestamp: 0.06, isAbsoluteModeToggleComboPressed: true))
-        XCTAssertEqual(press2, [.absoluteModeToggled(enabled: false)])
+        // Release and hold for another 1.0s -> toggles back off.
+        _ = engine.process(TouchSample(timestamp: 4.00, isAbsoluteModeToggleComboPressed: false))
+        _ = engine.process(TouchSample(timestamp: 4.10, isAbsoluteModeToggleComboPressed: true))
+        let toggledOff = engine.tick(timestamp: 5.10)
+        XCTAssertEqual(toggledOff, [.absoluteModeToggled(enabled: false)])
         XCTAssertFalse(engine.settings.absoluteMode)
     }
 
@@ -160,6 +170,12 @@ final class SettingsAndEdgeCasesTests: XCTestCase {
 
         let lift2 = engine.process(TouchSample(timestamp: 0.07))
         XCTAssertTrue(lift2.isEmpty)
-        XCTAssertTrue(engine.tick(timestamp: 0.40).isEmpty)
+        // Settling must not emit spurious clicks or cursor moves (momentum scroll events are expected).
+        let afterTick = engine.tick(timestamp: 0.40)
+        XCTAssertFalse(afterTick.contains {
+            if case .leftClick = $0 { return true }
+            if case .moveCursorRelative = $0 { return true }
+            return false
+        })
     }
 }
