@@ -21,7 +21,7 @@ public struct SettingsView: View {
                         Image(systemName: accessibility.isTrusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                             .foregroundStyle(accessibility.isTrusted ? .green : .orange)
                         Text(accessibility.isTrusted ? "Granted" : "Required")
-                            .foregroundStyle(accessibility.isTrusted ? .primary : .orange)
+                            .foregroundStyle(accessibility.isTrusted ? Color.primary : Color.orange)
                         if !accessibility.isTrusted {
                             Button("Grant...") {
                                 accessibility.openSystemSettings()
