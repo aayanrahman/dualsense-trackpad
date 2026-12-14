@@ -200,4 +200,55 @@ final class SettingsAndEdgeCasesTests: XCTestCase {
             return false
         })
     }
+
+    func testArrowKeyShortcutFlagsAndModifierWrapping() {
+        let arrowKeys: [UInt16] = [
+            MacVirtualKey.upArrow,
+            MacVirtualKey.downArrow,
+            MacVirtualKey.leftArrow,
+            MacVirtualKey.rightArrow,
+        ]
+        let expectedArrowFlags: MacEventFlags = [.control, .secondaryFn, .numericPad]
+
+        for arrow in arrowKeys {
+            // Effective flags must include Control + SecondaryFn + NumericPad so WindowServer SymbolicHotKeys match.
+            let effective = KeyStrokeSynthesizer.effectiveFlags(for: arrow, requestedFlags: .control)
+            XCTAssertEqual(effective, expectedArrowFlags)
+
+            // Sequence must wrap the arrow keyDown/keyUp with real kVK_Control keyDown before and keyUp after.
+            let steps = KeyStrokeSynthesizer.eventSequence(keyCode: arrow, requestedFlags: .control)
+            XCTAssertEqual(steps, [
+                KeyEventStep(keyCode: MacVirtualKey.control, isKeyDown: true, flags: .control),
+                KeyEventStep(keyCode: arrow, isKeyDown: true, flags: expectedArrowFlags),
+                KeyEventStep(keyCode: arrow, isKeyDown: false, flags: expectedArrowFlags),
+                KeyEventStep(keyCode: MacVirtualKey.control, isKeyDown: false, flags: []),
+            ])
+        }
+
+        // Function keys (F11 / F4) must include SecondaryFn without NumericPad.
+        XCTAssertEqual(
+            KeyStrokeSynthesizer.effectiveFlags(for: MacVirtualKey.f11, requestedFlags: []),
+            [.secondaryFn]
+        )
+
+        // Regular letter shortcuts (e.g. Cmd+L) must NOT add SecondaryFn or NumericPad, and must wrap Cmd.
+        let cmdL = KeyStrokeSynthesizer.eventSequence(keyCode: MacVirtualKey.l, requestedFlags: .command)
+        XCTAssertEqual(cmdL, [
+            KeyEventStep(keyCode: MacVirtualKey.command, isKeyDown: true, flags: .command),
+            KeyEventStep(keyCode: MacVirtualKey.l, isKeyDown: true, flags: .command),
+            KeyEventStep(keyCode: MacVirtualKey.l, isKeyDown: false, flags: .command),
+            KeyEventStep(keyCode: MacVirtualKey.command, isKeyDown: false, flags: []),
+        ])
+
+        // App Switcher Tab step with wrapModifiers: false must not synthesize Cmd up/down around Tab.
+        let switcherTab = KeyStrokeSynthesizer.eventSequence(
+            keyCode: MacVirtualKey.tab,
+            requestedFlags: .command,
+            wrapModifiers: false
+        )
+        XCTAssertEqual(switcherTab, [
+            KeyEventStep(keyCode: MacVirtualKey.tab, isKeyDown: true, flags: .command),
+            KeyEventStep(keyCode: MacVirtualKey.tab, isKeyDown: false, flags: .command),
+        ])
+    }
 }

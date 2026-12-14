@@ -34,9 +34,13 @@ public final class EventInjector {
         static let upArrow: CGKeyCode = 0x7E
     }
 
+    private typealias CoreDockSendNotificationFn = @convention(c) (CFString, UnsafeMutableRawPointer?) -> Void
+
     private static let scrollInvertedField = CGEventField(rawValue: 137)!
 
     private let source: CGEventSource?
+    private let keyboardSource: CGEventSource?
+    private let coreDockSendNotification: CoreDockSendNotificationFn?
     private let fluid: FluidGestureInjector
 
     private var isLeftButtonDown: Bool = false
@@ -59,6 +63,12 @@ public final class EventInjector {
     public init() {
         let eventSource = CGEventSource(stateID: .hidSystemState)
         self.source = eventSource
+        self.keyboardSource = CGEventSource(stateID: .combinedSessionState) ?? eventSource
+        if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CoreDockSendNotification") {
+            self.coreDockSendNotification = unsafeBitCast(sym, to: CoreDockSendNotificationFn.self)
+        } else {
+            self.coreDockSendNotification = nil
+        }
         self.fluid = FluidGestureInjector(source: eventSource)
     }
 
@@ -525,10 +535,6 @@ public final class EventInjector {
     }
 
     private func postDockSwipeDeterministic(direction: SwipeDirection, naturalScrolling: Bool) {
-        // Real macOS arrow keys set secondaryFn + numericPad alongside Control; SymbolicHotKeys
-        // for Mission Control / App Expose / Spaces require these flags to match reliably.
-        let controlArrowFlags: CGEventFlags = [.maskControl, .maskSecondaryFn, .maskNumericPad]
-
         switch direction {
         case .up:
             let missionControlURL = URL(fileURLWithPath: "/System/Applications/Mission Control.app")
@@ -543,36 +549,50 @@ public final class EventInjector {
                 )
             } else {
                 AppLog.backend.info(
-                    "Action fired: Mission Control via Ctrl+Up (flags=ctrl+fn+numpad)"
+                    "Action fired: Mission Control via Ctrl+Up (wrapped kVK_Control, flags=ctrl+fn+numpad)"
                 )
-                postKeyStroke(keyCode: KeyCode.upArrow, flags: controlArrowFlags)
+                postKeyStroke(keyCode: KeyCode.upArrow, flags: .maskControl)
             }
 
         case .down:
-            AppLog.backend.info(
-                "Action fired: App Expose via Ctrl+Down (flags=ctrl+fn+numpad)"
-            )
-            postKeyStroke(keyCode: KeyCode.downArrow, flags: controlArrowFlags)
+            if let sendDockNotification = coreDockSendNotification {
+                AppLog.backend.info(
+                    "Action fired: App Expose via CoreDockSendNotification(com.apple.expose.front.awake)"
+                )
+                sendDockNotification("com.apple.expose.front.awake" as CFString, nil)
+            } else {
+                AppLog.backend.info(
+                    "Action fired: App Expose via Ctrl+Down (wrapped kVK_Control, flags=ctrl+fn+numpad)"
+                )
+                postKeyStroke(keyCode: KeyCode.downArrow, flags: .maskControl)
+            }
 
         case .left:
             let key = naturalScrolling ? KeyCode.rightArrow : KeyCode.leftArrow
             let arrowName = naturalScrolling ? "Right" : "Left"
             AppLog.backend.info(
-                "Action fired: Switch Space via Ctrl+\(arrowName, privacy: .public) (swipe=left, natural=\(naturalScrolling, privacy: .public), flags=ctrl+fn+numpad)"
+                "Action fired: Switch Space via Ctrl+\(arrowName, privacy: .public) (swipe=left, natural=\(naturalScrolling, privacy: .public), wrapped kVK_Control, flags=ctrl+fn+numpad)"
             )
-            postKeyStroke(keyCode: key, flags: controlArrowFlags)
+            postKeyStroke(keyCode: key, flags: .maskControl)
 
         case .right:
             let key = naturalScrolling ? KeyCode.leftArrow : KeyCode.rightArrow
             let arrowName = naturalScrolling ? "Left" : "Right"
             AppLog.backend.info(
-                "Action fired: Switch Space via Ctrl+\(arrowName, privacy: .public) (swipe=right, natural=\(naturalScrolling, privacy: .public), flags=ctrl+fn+numpad)"
+                "Action fired: Switch Space via Ctrl+\(arrowName, privacy: .public) (swipe=right, natural=\(naturalScrolling, privacy: .public), wrapped kVK_Control, flags=ctrl+fn+numpad)"
             )
-            postKeyStroke(keyCode: key, flags: controlArrowFlags)
+            postKeyStroke(keyCode: key, flags: .maskControl)
 
         case .spread:
-            AppLog.backend.info("Action fired: Show Desktop via F11 (flags=fn)")
-            postKeyStroke(keyCode: KeyCode.f11, flags: .maskSecondaryFn)
+            if let sendDockNotification = coreDockSendNotification {
+                AppLog.backend.info(
+                    "Action fired: Show Desktop via CoreDockSendNotification(com.apple.showdesktop.awake)"
+                )
+                sendDockNotification("com.apple.showdesktop.awake" as CFString, nil)
+            } else {
+                AppLog.backend.info("Action fired: Show Desktop via F11 (flags=fn)")
+                postKeyStroke(keyCode: KeyCode.f11, flags: [])
+            }
 
         case .pinchIn:
             openAppsOrLaunchpad()
@@ -686,7 +706,7 @@ public final class EventInjector {
     private func beginAppSwitcher() {
         guard !isCommandHeldForSwitcher else { return }
         isCommandHeldForSwitcher = true
-        if let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: KeyCode.command, keyDown: true) {
+        if let cmdDown = CGEvent(keyboardEventSource: keyboardSource, virtualKey: KeyCode.command, keyDown: true) {
             cmdDown.flags = .maskCommand
             cmdDown.post(tap: .cghidEventTap)
         }
@@ -699,13 +719,13 @@ public final class EventInjector {
         let flags: CGEventFlags = (direction == .right)
             ? .maskCommand
             : [.maskCommand, .maskShift]
-        postKeyStroke(keyCode: KeyCode.tab, flags: flags)
+        postKeyStroke(keyCode: KeyCode.tab, flags: flags, wrapModifiers: false)
     }
 
     private func commitAppSwitcher() {
         guard isCommandHeldForSwitcher else { return }
         isCommandHeldForSwitcher = false
-        if let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: KeyCode.command, keyDown: false) {
+        if let cmdUp = CGEvent(keyboardEventSource: keyboardSource, virtualKey: KeyCode.command, keyDown: false) {
             cmdUp.flags = []
             cmdUp.post(tap: .cghidEventTap)
         }
@@ -713,20 +733,34 @@ public final class EventInjector {
 
     private func cancelAppSwitcher() {
         guard isCommandHeldForSwitcher else { return }
-        postKeyStroke(keyCode: KeyCode.escape, flags: .maskCommand)
+        postKeyStroke(keyCode: KeyCode.escape, flags: .maskCommand, wrapModifiers: false)
         commitAppSwitcher()
     }
 
     // MARK: - Keyboard Helper
 
-    private func postKeyStroke(keyCode: CGKeyCode, flags: CGEventFlags) {
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
-        else { return }
-        down.flags = flags
-        up.flags = flags
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+    private func postKeyStroke(
+        keyCode: CGKeyCode,
+        flags: CGEventFlags,
+        wrapModifiers: Bool = true
+    ) {
+        let steps = KeyStrokeSynthesizer.eventSequence(
+            keyCode: UInt16(keyCode),
+            requestedFlags: MacEventFlags(rawValue: flags.rawValue),
+            wrapModifiers: wrapModifiers
+        )
+        for step in steps {
+            guard let event = CGEvent(
+                keyboardEventSource: keyboardSource,
+                virtualKey: CGKeyCode(step.keyCode),
+                keyDown: step.isKeyDown
+            ) else { continue }
+            event.flags = CGEventFlags(rawValue: step.flags.rawValue)
+            event.post(tap: .cghidEventTap)
+            if step.keyCode == UInt16(keyCode) && step.isKeyDown {
+                usleep(6_000)
+            }
+        }
     }
 }
 #endif
